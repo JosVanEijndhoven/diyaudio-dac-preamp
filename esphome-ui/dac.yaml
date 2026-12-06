@@ -25,7 +25,8 @@
 #   https://gitlab.com/JosVanEijndhoven/DACXO-hw
 #
 # For cec example see: https://www.youtube.com/watch?v=hJY-innhytc&t=124s
-# Based on CEC lib: https://github.com/Palakis/esphome-native-hdmi-cec
+# Using my own contributed 'hdmi-cec' component in EspHome, which was originally
+# based on CEC lib: https://github.com/Palakis/esphome-native-hdmi-cec
 #
 # Commandline usage to program this yaml file into the Lilygo board (on a Linux desktop):
 # $ source ~/espenv/venv/bin/activate
@@ -94,16 +95,6 @@ external_components:
       type: local
       path: components
     components: [pcm1792_i2c]
-#  - source:
-#      type: git
-#      url: https://github.com/JosVanEijndhoven/esphome-native-hdmi-cec
-#      ref: safe_collision
-  - source: github://pr#9189
-    components: [hdmi_cec]
-#  - source:
-#      type: local
-#      path: ../esphome/esphome/components
-#    components: [hdmi_cec]
 
 esp32:
   board: esp32-s3-devkitc-1
