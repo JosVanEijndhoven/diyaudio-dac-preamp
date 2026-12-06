@@ -187,7 +187,7 @@ which means that the audio will remain in sync with video if the audio stream co
 
 ## i2s input
 
-The extra i2s input is on the PCB as *P408*.
+The extra [i2s](https://en.wikipedia.org/wiki/I2S) input is on the PCB as *P408*.
 In i2s mode, the PCB assumes clock master mode, where it provides the bit-clock and word-clock to the interface.
 So the peripheral (audio streamer) should:
 

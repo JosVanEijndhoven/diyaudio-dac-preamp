@@ -4,12 +4,13 @@
 
 This DAC design initially/traditionally focussed on using the four s/pdif inputs on its digital board: two coax and two optical inputs.
 However, the board also provides a fifth digital audio input:
-an [i2s](https://en.wikipedia.org/wiki/I2S) input intended to connect
+an [i2s input](../../dacxo-hw/PCBs/PCB-dacxo#i2s-input) intended to connect
 an audio network streaming device in the form of a Raspberry Pi.
 I chose a tiny
 [Raspberry Pi zero 2w](https://www.raspberrypi.com/products/raspberry-pi-zero-2-w/) for this purpose.
 
-Connecting a Raspberry Pi through its *i2s* interface (in this design) keeps the DAC as
+Connecting a Raspberry Pi through its [i2s interface](https://en.wikipedia.org/wiki/I2S)
+(in this design) keeps the DAC as
 master clock, and uses the Pi as clock slave on this interface:
 - This has the advantage of a clean clock with minimal jitter without any clock synchronization issues.
   (In contrast with using the classic s/pdif inputs.)
@@ -142,7 +143,7 @@ automatically load the driver, so there is no risk of destroying a clean boot.
 
 The driver code and its overlay were developed on the 64-bit Pi OS of December 2025,
 debian version 13 (trixie), with Linux kernel *6.12.62+rpt-rpi-v8*.
-Recent history has shown that the Linux audio (ALSA) kernel api's do not remaain very stable over time.
+Recent history has shown that the Linux audio (ALSA) kernel api's do not remain very stable over time.
 
 ## Initial testing of the device driver
 If making the `test_dtoverlay` seemed OK, without errors, audio can be played!
@@ -160,8 +161,9 @@ through the Linux *debugfs* mechanism with:
 ```
 make show_registers
 ```
-Note that on receiving fisrt audio, this device driver will automatically
+Note that on receiving first audio, this device driver will automatically
 power-up the DAC if it was in standby, and select its *i2s* input.
+This appears convenient, especially in case this DAC is NOT the Pi default audio device.
 
 ## Activating the device driver on boot
 After some testing, the installed driver can be made to
