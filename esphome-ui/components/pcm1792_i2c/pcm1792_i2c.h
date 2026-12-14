@@ -91,8 +91,10 @@ using ErrorCode = i2c::ErrorCode;
 
 class Pcm1792I2C : public Component, public i2c::I2CDevice {
   public:
+    void setup() override;
     void dump_config() override;
     float get_setup_priority() const override { return setup_priority::DATA; }
+    void clear_mode() { has_mode_ = false; }
     /**
      * Set operating mode of the dac chip. Although not common,
      * this could be modified at run-time.
@@ -109,10 +111,24 @@ class Pcm1792I2C : public Component, public i2c::I2CDevice {
      * @return Result of the I2C bus operation, with 0 indicating success.
      */
     ErrorCode set_volume64(uint8_t volume);
+
+    /**
+     * Get the volume of the dac chip output audio, average from both channels.
+     *
+     * @param volume 0: silent, 1: lowest volume, 64: max volume, with 1dB steps
+     * @return Result of the I2C bus operation, with 0 indicating success.
+     */
+    ErrorCode get_volume64(uint8_t *volume);
  
   protected:
-    uint32_t mode_;
+    uint32_t mode_ = 0;
+    bool has_mode_ = false;
     std::string mode_to_string() const;
+
+    /**
+     * Apply the 'mode' as provided by 'set_mode', maybe delayed if set_mode came too early
+     */
+    i2c::ErrorCode apply_mode_(uint32_t mode);
 };
  
 }  // namespace pcm1792_i2c

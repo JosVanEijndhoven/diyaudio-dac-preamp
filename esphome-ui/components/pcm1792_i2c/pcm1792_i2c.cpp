@@ -11,17 +11,35 @@ static const char *const TAG = "pcm1792";
 void Pcm1792I2C::dump_config() {
   ESP_LOGCONFIG(TAG, "Pcm1792");
   LOG_I2C_DEVICE(this);
-  ESP_LOGCONFIG(TAG, "  Mode: 0x%08x {%s}", mode_, mode_to_string().c_str());
+  ESP_LOGCONFIG(TAG, "  Mode: 0x%08x {%s}", (unsigned int)(mode_), mode_to_string().c_str());
 }
- 
-ErrorCode Pcm1792I2C::set_mode(uint32_t mode) {
-  mode_ = mode;
-  ESP_LOGI(TAG, "Init PCM1792 mode=0x%08x on i2c bus_addr=0x%02x", mode, address_);
+
+void Pcm1792I2C::setup() {
+  if (this->has_mode_) {
+    if (this->apply_mode_(this->mode_) != i2c::ERROR_OK) {
+      ESP_LOGE(TAG, "Failed to initialize PCM1792 over I2C");
+      this->mark_failed();
+    }
+  }
+}
+
+i2c::ErrorCode Pcm1792I2C::set_mode(uint32_t mode) {
+  this->mode_ = mode;
+  this->has_mode_ = true;
+  // Only write over I2C if setup() has already run
+  if (!this->is_ready()) {
+    return i2c::ERROR_OK;
+  }
+  return this->apply_mode_(mode);
+}
+
+i2c::ErrorCode Pcm1792I2C::apply_mode_(uint32_t mode) {
+  ESP_LOGI(TAG, "Init PCM1792 mode=0x%08x on i2c bus_addr=0x%02x", (unsigned int) mode, this->address_);
   std::array<uint8_t, 4> dacmode = {0, 0, 0, 0};
   for (int i = 0; i < 4; i++, mode >>= 8) {
     dacmode[i] = mode & 0xff;
   }
-  return write_register(REG_MODE, dacmode.data(), dacmode.size());
+  return this->write_register(REG_MODE, dacmode.data(), dacmode.size());
 }
 
 ErrorCode Pcm1792I2C::set_volume64(uint8_t volume) {
@@ -32,10 +50,24 @@ ErrorCode Pcm1792I2C::set_volume64(uint8_t volume) {
   return write_register(REG_VOLUME, i2c_data.data(), i2c_data.size());
 }
 
+ErrorCode Pcm1792I2C::get_volume64(uint8_t *volume) {
+  std::array<uint8_t, 2> i2c_data = {0,0};  // for left and right channel
+  ErrorCode err = read_register(REG_VOLUME, i2c_data.data(), i2c_data.size());
+  uint16_t vol_sum = (uint16_t)(i2c_data[0]) + (uint16_t)(i2c_data[1]);
+  uint8_t vol_scaled = (vol_sum + 2) / 4; // round 1/4db steps to 1db, max scaled value is 128 
+  uint8_t vol64 = (vol_scaled >= 64) ? (vol_scaled - 64) : 0;
+  if (volume) *volume = vol64;
+  return err;
+}
+
 std::string Pcm1792I2C::mode_to_string() const {
   uint32_t mode = mode_;
   std::string names;
   std::string sep = "";
+  if (!has_mode_) {
+    return "not set";
+  }
+
   // for multi-bit fields
   for (const auto& field: mode_names_field_zero) {
     uint32_t field_mask = field.first;
