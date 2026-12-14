@@ -25,8 +25,7 @@
 #   https://gitlab.com/JosVanEijndhoven/DACXO-hw
 #
 # For cec example see: https://www.youtube.com/watch?v=hJY-innhytc&t=124s
-# Using my own contributed 'hdmi-cec' component in EspHome, which was originally
-# based on CEC lib: https://github.com/Palakis/esphome-native-hdmi-cec
+# Based on CEC lib: https://github.com/Palakis/esphome-native-hdmi-cec
 #
 # Commandline usage to program this yaml file into the Lilygo board (on a Linux desktop):
 # $ source ~/espenv/venv/bin/activate
@@ -68,6 +67,21 @@
 #     register 0x10, 0x11 used for volume, using the 'set_volume' method
 #   DAC_r has i2c bus address 0x4c
 #     controlled similar as dac_l
+#
+# Pin connections on the Lilygo T-display to the DAC:
+# Pin nr    GPIO/funct     signalname
+#   3       gpio43/sda     i2c sda
+#   4       gpio44/scl     i2c scl
+#   5       gpio18         rotary button
+#   6       gpio17         rotary B
+#   7       gpio21         rotary A
+#   8       gpio16         enable_ddc
+#  17       gpio13         hdmi hpd
+#  18       gpio12         hdmi cec
+#  19       gpio11/uart    diode kathode to cec
+#  20       gpio10         ui-trig
+
+
 
 esphome:
   name: dac
@@ -77,24 +91,18 @@ esphome:
     board_build.partitions: default_16MB.csv
     board_build.arduino.memory_type: qio_opi
   on_boot:
-    priority: 400
-    then:
-      - lambda: |-
-          id(arc_state).publish_state("Off");  
+    - priority: 400
+      then:
+        - output.turn_off: enable_ddc   # disable the i2c buffer to the hdmi-ddc lines
+        - lambda: |-
+            id(arc_state).publish_state("Off");
   on_shutdown:
     priority: 400
     then:
       - switch.turn_off: power
+      - output.turn_off: enable_ddc
       - lambda: |-
           id(arc_state).publish_state("Off");
-
-external_components:
-  - source: github://landonr/lilygo-tdisplays3-esphome
-    components: [tdisplays3]
-  - source:
-      type: local
-      path: components
-    components: [pcm1792_i2c]
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -104,11 +112,40 @@ esp32:
     type: arduino
     # type: esp-idf
 
+# ram declaration deeded to properly drive the display
 psram:
   mode: octal
+  speed: 80MHz
+
+# 8-bit parallel data bus used by the T-Display S3
+spi:
+  type: octal
+  clk_pin: 8
+  data_pins:
+    - 39
+    - 40
+    - 41
+    - 42
+    - number: 45
+      ignore_strapping_warning: true
+    - number: 46
+      ignore_strapping_warning: true
+    - 47
+    - 48
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [pcm1792_i2c]
+#  - source:
+#      type: local
+#      path: ../esphome/esphome/components
+#    components: [hdmi_cec]
 
 # Enable logging
 logger:
+  hardware_uart: USB_SERIAL_JTAG    # prevent conflict: avoid uart0 on GPIO43/44
   level: DEBUG
 #  level: INFO
 
@@ -184,6 +221,28 @@ globals:
         }
       }
 
+script:
+  - id: announce_hdmi_connected
+    then:
+      - logger.log:
+          format: "HDMI Connected"
+          level: INFO
+      - lambda: |-
+          const uint16_t port = std::lround(id(hdmi_port).state);
+          id(cec).set_physical_address((port & 0x7) << 12);
+          const uint8_t logical_addr = id(cec).get_address();
+          std::vector<uint8_t> msg_data = {
+            0x84, static_cast<uint8_t>((port & 0x7) << 4), 0x0, logical_addr
+          };
+          id(cec).send(logical_addr, 0xf, msg_data);
+          // sending audio status as below should be postponed until arc_state is On?
+          //uint8_t audio_status = std::lround(id(volume).state);
+          //if (id(mute).state) {
+          //  audio_status |= 0x80;
+          //}
+          //id(cec).send(0, {0x7A, audio_status});
+          //id(power_and_connected).publish_state(id(power).state);
+
 number:
   - platform: template
     id: volume
@@ -210,10 +269,10 @@ number:
               id(mute).turn_off();  // de-activate mute on a volume change, and sets new volume
             }
             id(set_volume_mute)(false);
-            if (id(hdmi_connected).state) {
+            if (id(hdmi_available).state) {
               // hdmi Hot Plug Detect: connection is life
               uint8_t vol = std::lround(id(volume).state);
-              id(cec).send(id(cec).address(), 0, {0x7A, vol}); // report audio status: (msb (0x80) is Mute) | (0 .. 0x7f is volume)
+              id(cec).send(0, {0x7A, vol}); // report audio status: (msb (0x80) is Mute) | (0 .. 0x7f is volume)
             }
   - platform: template
     id: channel
@@ -243,7 +302,7 @@ number:
             if (i2c_err) {
               ESP_LOGE("i2c", "Error on writing to i2c power&input reg: bus error %d", i2c_err);
             }
-            if (chan == 0 && id(hdmi_connected).state && id(arc_state).state == "Off") {
+            if (chan == 0 && id(hdmi_available).state && id(arc_state).state == "Off") {
               id(cec).send(0, {0xC0});  // Initiate ARC
             }
 
@@ -274,7 +333,7 @@ number:
 uart:
   id: cec_uart
   tx_pin: GPIO11
-  baud_rate: 38400
+  baud_rate: 2083
 
 hdmi_cec:
   id: cec
@@ -287,16 +346,17 @@ hdmi_cec:
   # DDC support is not yet implemented, so you'll have to set this manually.
   physical_address: 0x3000 # Required, HDMI input 3 on TV has ARC support
   osd_name: "DIY Dac"
+  decode_messages: true
   on_message:
     - opcode: 0x8C  # Give Device VendorID
       then:
         - lambda: |-
-            const uint8_t logical_addr = id(cec).address();  // typically '5' for 'audio system'
+            const uint8_t logical_addr = id(cec).get_address();  // typically '5' for 'audio system'
             id(cec).send(logical_addr, 0xf, {0x87, 0x00, 0x09, 0xb0}); // broadcast as Onkyo
     - opcode: 0x8F  # Give Device Power Status
       then:
         - lambda: |-
-            id(cec).send(id(cec).address(), source, {0x90, (uint8_t)(!id(power).state)});
+            id(cec).send(source, {0x90, (uint8_t)(!id(power).state)});
 
     - opcode: 0x36 # opcode for "Standby"
       then:
@@ -451,11 +511,11 @@ hdmi_cec:
       then:
         - lambda: |-
             if (data.size() < 2 || data[1] != 1u) {
-              id(cec).send(id(cec).address(), 0, {0, 0xA4, 0x3});  // report 'Invalid operand' for unsupported audio
+              id(cec).send(0, {0, 0xA4, 0x3});  // report 'Invalid operand' for unsupported audio
             } else {
               // TV inquires about PCM format
               std::vector<uint8_t> pcm = {0xA3, 0x9, 0x1E, 0x7};  // PCM, 2-channel, 44-96kHz, 16-24bit
-              id(cec).send(id(cec).address(), 0, pcm);
+              id(cec).send(0, pcm);
             }
     - data: [0x00, 0xC0]  # TV replies 'feature abort' on ARC request  ## Requires patch in 'hdmi_cec.cpp'!
       then:
@@ -524,6 +584,8 @@ switch:
             id(set_volume_mute)(true);
             id(power_and_connected).publish_state(false);
             // power-off through receiver register in fpga
+            id(i2c_dac_l).clear_mode();
+            id(i2c_dac_r).clear_mode();
             id(power_is_on) = false;
             const uint8_t seldata =  0x00; // power off
             const uint8_t pwr_in_reg = 0x30;
@@ -565,8 +627,8 @@ switch:
             if (chan == 0) {
               id(set_volume_mute)(false);
               // silently assume that the TV did NOT reject the directly addressed 'System Audio Mode On'
-              id(cec).send(id(cec).address(), 0xf, {0x72, 1});  // 'System Audio Mode On' broadcast
-              id(cec).send(id(cec).address(), 0, {0xC0}); // Initiate ARC
+              id(cec).send(0xf, {0x72, 1});  // 'System Audio Mode On' broadcast
+              id(cec).send(0, {0xC0}); // Initiate ARC
             }
     on_turn_off:
       then:
@@ -574,9 +636,9 @@ switch:
             if (id(hdmi_connected).state) {
               // audio power went off: inform TV that I do not handle its audio anymore
               if (id(arc_state).state != "Off") {
-                id(cec).send(id(cec).address(), 0, {0xC5}); // Terminate ARC
+                id(cec).send(0, {0xC5}); // Terminate ARC
               }
-              id(cec).send(id(cec).address(), 0xF, {0x72, 0}); // Set System Audio Mode Off
+              id(cec).send(0xF, {0x72, 0}); // Set System Audio Mode Off
             }
             id(arc_state).publish_state("Off");
 
@@ -619,46 +681,47 @@ sensor:
   - platform: pulse_meter
     pin:
       number: GPIO10
-      mode: INPUT_PULLUP
+      mode:
+        input: true
+        pullup: true
     id: ui_sync_trigger
     internal: true
     filters:
-      - lambda: return 0;  // suppress logging the pulse frequency measurement
-      - filter_out: 0
+      - lambda: return {};  // suppress logging the pulse frequency measurement
     # Note: use the 'pulse_meter' because pulses are too short to handle with 'binary sensor: platform: gpio'
     total:
       id: ui_sync_count
       internal: true
-      on_value:
-        then:
-          - lambda: |-
-              // The 'ui_sync' signal got pulled-down and released by the RPi player,
-              // indicating that it changed i2c register state.
-              // read i2c status back to update esphome state variables and display
-              id(only_update_ui) = true;
-              uint8_t master_slave;
-              id(i2c_receiver).read_register(0x30, &master_slave, 1);
-              uint8_t chan = (master_slave & 0x1) ? 4 : ((master_slave >> 2) & 0x3);
-              id(channel).publish_state(chan);
-              id(power_is_on) = (master_slave & 0x80) != 0;
-              if (id(power_is_on)) {
-                uint8_t attenuation, pcm_volume;
-                id(i2c_receiver).read_register(0x31, &attenuation, 1);
-                id(i2c_dac_l).get_volume64(&pcm_volume);
-                uint8_t has_att20db = attenuation & 0x1;
-                ESP_LOGI("ui_sync", "master=%d, chan=%d, att=%d, pcm_vol=%d",
-                         (master_slave & 0x1), chan, has_att20db, pcm_volume);
-                uint8_t vol = pcm_volume;
-                if (has_att20db) {
-                  vol = (pcm_volume >= 20) ? pcm_volume - 20 : 0;
-                }
-                id(volume).publish_state(vol);
-                id(mute).publish_state(vol == 0);
-              } else {
-                ESP_LOGI("ui_sync", "master=%d, chan=%d, power=0",
-                         (master_slave & 0x1), chan);
-              }
-              id(only_update_ui) = false;
+#      on_value:
+#        then:
+#          - lambda: |-
+#              // The 'ui_sync' signal got pulled-down and released by the RPi player,
+#              // indicating that it changed i2c register state.
+#              // read i2c status back to update esphome state variables and display
+#              id(only_update_ui) = true;
+#              uint8_t master_slave;
+#              id(i2c_receiver).read_register(0x30, &master_slave, 1);
+#              uint8_t chan = (master_slave & 0x1) ? 4 : ((master_slave >> 2) & 0x3);
+#              id(channel).publish_state(chan);
+#              id(power_is_on) = (master_slave & 0x80) != 0;
+#              if (id(power_is_on)) {
+#                uint8_t attenuation, pcm_volume;
+#                id(i2c_receiver).read_register(0x31, &attenuation, 1);
+#                id(i2c_dac_l).get_volume64(&pcm_volume);
+#                uint8_t has_att20db = attenuation & 0x1;
+#                ESP_LOGI("ui_sync", "master=%d, chan=%d, att=%d, pcm_vol=%d",
+#                         (master_slave & 0x1), chan, has_att20db, pcm_volume);
+#                uint8_t vol = pcm_volume;
+#                if (has_att20db) {
+#                  vol = (pcm_volume >= 20) ? pcm_volume - 20 : 0;
+#                }
+#                id(volume).publish_state(vol);
+#                id(mute).publish_state(vol == 0);
+#              } else {
+#                ESP_LOGI("ui_sync", "master=%d, chan=%d, power=0",
+#                         (master_slave & 0x1), chan);
+#              }
+#              id(only_update_ui) = false;
 
 binary_sensor:
   - platform: gpio
@@ -674,6 +737,15 @@ binary_sensor:
     id: button_2
     name: "Button 2"
     # bottom button on display
+  - platform: template
+    id: hdmi_available
+    internal: true
+    lambda: return id(hdmi_connected).state;
+    trigger_on_initial_state: true
+    on_press:
+      then:
+        - script.execute: announce_hdmi_connected
+
   - platform: gpio
     pin:
       number: GPIO13
@@ -686,23 +758,9 @@ binary_sensor:
     # HPD is 2.4V .. 5.3V, it has 1k output resistance, protect input for >3.3V
     # The esps3 pulldown resistance of 45k is sufficiently high
     # Note that the TV regulary pulls this signal low for a fraction of a second
-    trigger_on_initial_state: true  # on boot-up, when high, trigger the 'on_press' action
     filters:
       - delayed_on: 200ms
       - delayed_off: 200ms
-    on_press:
-      then:
-        - logger.log:
-            format: "HDMI Connected"
-            level: "INFO"
-        - lambda: |-
-            // on connect we need to broadcast my physical address and device type
-            const uint16_t port = std::lround(id(hdmi_port).state);
-            id(cec).set_physical_address(((port & 0x7) << 12));
-            const uint8_t logical_addr = id(cec).address();  // typically '5' for 'audio system'
-            std::vector<uint8_t> msg_data = {0x84, (uint8_t)((port & 0x7) << 4), 0x0, logical_addr};
-            id(cec).send(logical_addr, 0xf, msg_data); // broadcast my physical address
-            id(power_and_connected).publish_state(id(power).state);
     on_release:
       then:
         - logger.log:
@@ -775,6 +833,9 @@ output:
     pin: GPIO15
     # LCD and battery Power Enable
     id: gpio_lcd_pwr
+  - platform: gpio
+    pin: GPIO16
+    id: enable_ddc
 
 light:
   - platform: monochromatic
@@ -814,11 +875,13 @@ pcm1792_i2c:
     address: 0x4c
     mode: 0x000c62b0
 
+# Native display driver (automatically sets resolution, offsets, CS, DC, and reset pins)
 display:
-  - platform: tdisplays3
+  - platform: mipi_spi
+    model: t-display-s3
     id: myscreen
-    update_interval: 1s
     rotation: 270
+    update_interval: 1s
     lambda: |-
       const static std::array<const char *, 8> samplerate_msg
             = {"No Lock", "No Lock", "44kHz", "48kHz", "88kHz", "96kHz", "176kHz", "192kHz"};
@@ -884,8 +947,9 @@ display:
       if (id(button_2).state) {
         it.printf(0,   0, id(roboto), c_white, "Buffer fill %s", buffer_msg);
         it.printf(0,  35, id(roboto), c_white, "Clock rate %s", clock_msg);
-        it.printf(0, 70, id(roboto), Color(255, 255, 255), "HDMI=%d ARC=%s port=%d",
-                  id(hdmi_connected).state, id(arc_state).state, id(hdmi_port).state);
+        it.printf(0, 70, id(roboto), Color(255, 255, 255), "HDMI=%d ARC=%s port=%ld",
+                  id(hdmi_connected).state, id(arc_state).state.c_str(),
+                  std::lround(id(hdmi_port).state));
         it.printf(0, 105, id(roboto), c_white, "HA connected=%d", id(api_id).is_connected());
         it.printf(0, 140, id(roboto), c_white, "IP=%s", id(my_ip_address).state.c_str());
       } else {
