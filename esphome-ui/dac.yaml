@@ -97,6 +97,8 @@ esphome:
         - lambda: |-
             id(arc_state).publish_state("Off");
             id(sys_audio_state).publish_state(false);
+            id(i2c_dac_l).clear_mode();
+            id(i2c_dac_r).clear_mode();
   on_shutdown:
     priority: 400
     then:
@@ -261,7 +263,7 @@ number:
             // 'volume' is 0 .. 64
             // with 0 for true silent, 64 is max volume, and 1-64 with 1dB steps
             // A relay-activated 20dB analog attenuator is used for volumes <= 44
-            if (id(mute).state && !(id(channel).state == 0.0 && id(arc_state).state != "On")) {
+            if (id(mute).state && id(power_is_on) && !(id(channel).state == 0.0 && id(arc_state).state != "On")) {
               id(mute).turn_off();  // de-activate mute on a volume change, and sets new volume
             }
             id(set_volume_mute)(false);
@@ -303,6 +305,7 @@ number:
             }
             if (chan == 0 && id(hdmi_available).state) {
               if (id(arc_state).state == "Off") {
+                id(arc_state).publish_state("Negotiate On");
                 id(cec).send(0, {0xC0});  // Initiate ARC
               }
               id(sys_audio_state).publish_state(true);
@@ -380,7 +383,8 @@ hdmi_cec:
                 id(power).turn_on();  // switch power on together with TV
               }
               id(sys_audio_state).publish_state(true);
-              if (id(arc_state).state == "Off") {
+              if (id(arc_state).state == "Off" || id(arc_state).state == "Rejected") {
+                id(arc_state).publish_state("Negotiate On");
                 id(cec).send(0, {0xC0});  // Initiate ARC
               }
             } else {
@@ -481,16 +485,15 @@ hdmi_cec:
             }
             id(cec).send(0, {0x7A, vol}); // report audio status: (msb (0x80) is Mute) | (0 .. 0x7f is volume)
 
-    # ARC mode confirmation:
+    # ARC mode confirmation: <report ARC Initiated>
     - opcode: 0xC1
       then:
         - lambda: |-
             id(arc_state).publish_state("On");
             // do we keep a muted state until ARC is 'on', or merely until 'hdmi_connected'??
             // check that against TV accepting the 'System Audio Mode On' request, and then unmute
-            if (id(channel).state == 0.0) {
-              id(mute).publish_state(false);
-              id(sys_audio_state).publish_state(true);
+            if (id(channel).state == 0.0 && id(power_is_on)) {
+              id(mute).turn_off();
             }
     # ARC mode deactivation
     - opcode: 0xC2
@@ -537,6 +540,7 @@ hdmi_cec:
             id(arc_state).publish_state("Refused");
 
     - data: [0x00, 0x72]  # TV replies 'feature abort' on "system Audio mode On/Off" request
+      source: 0x00
       then:
         - logger.log:
             format: "HDMI-CEC: TV refuses System Audio Mode request."
@@ -582,6 +586,17 @@ switch:
             }
         - delay: 0.6s
         - lambda: |-
+            // Check the state of 'Vana' on reg 0x35 to verify that the main power supply is really 'on'.
+            // Maybe, we were booting from the programming-usb in the microcontroller, lacking actual power.
+            // If 'Vana' is not 'on', we should reset 'power' to 'off' here!
+            uint8_t reg35 = 0;
+            id(i2c_receiver).read_register(0x35, &reg35, 1);
+            bool vana_on = reg35 & 0x01;
+            if (!vana_on) {
+              ESP_LOGW("i2c", "Power-on failed: output stage power not up!");
+              id(power).turn_off();
+              return;
+            }
             // initialize PCM dac chips: these remain in reset while (analog) powersupply is low.
             uint32_t mode = pcm1792_i2c::MODE_FMT_24L
                           | pcm1792_i2c::MODE_ATLD
@@ -634,20 +649,20 @@ switch:
   - platform: template
     id: power_and_connected
     # state is 'on' when both audio power is on and hdmi is connected (plugged-in)
+    # negotiate the TV audio mode, irrespective of the DAC current input channel
     internal: true
     restore_mode: ALWAYS_OFF
     optimistic: true
     on_turn_on:
       then:
         - lambda: |-
-            id(cec).send(0, {0x72, 1});  // Set System Audio Mode On
+            id(cec).send(0, {0x72, 1});  // Set System Audio Mode On, Direct to TV 
         - delay: 100ms
         - lambda: |-
-            const uint8_t chan = std::lround(id(channel).state);
-            if (chan == 0) {
-              id(set_volume_mute)(false);
-              // silently assume that the TV did NOT reject the directly addressed 'System Audio Mode On'
-              id(cec).send(0xf, {0x72, 1});  // 'System Audio Mode On' broadcast
+            // silently assume that the TV did NOT reject the directly addressed 'System Audio Mode On'
+            id(sys_audio_state).publish_state(true);  // broadcast "System Audio Mode On"
+            if (id(arc_state).state == "Off" || id(arc_state).state == "Rejected") {
+              id(arc_state).publish_state("Negotiate On");
               id(cec).send(0, {0xC0}); // Initiate ARC
             }
     on_turn_off:
@@ -823,7 +838,6 @@ binary_sensor:
   - platform: template
     id: sys_audio_state
     name: "System Audio Mode"
-    icon: "mdi:speaker-settings"
     on_press:
       then:
         - lambda: |-
